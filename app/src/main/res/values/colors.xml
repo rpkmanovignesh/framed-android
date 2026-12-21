@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ink">#FF0D0E10</color>
+    <color name="surface">#FF15171A</color>
+    <color name="paper">#FFF4EFE6</color>
+    <color name="amber">#FFFFB05C</color>
+    <color name="icon_background">#FF111317</color>
+    <color name="splash_background">#FF0D0E10</color>
+</resources>

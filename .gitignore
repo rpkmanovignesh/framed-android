@@ -1,0 +1,21 @@
+# Gradle
+.gradle/
+.kotlin/
+build/
+app/build/
+buildSrc/build/
+captures/
+
+# Local configuration and machine-specific files
+local.properties
+.idea/
+*.iml
+.DS_Store
+*.hprof
+
+# Signing material — never commit these
+*.jks
+*.keystore
+keystore.properties
+release/
+dist/
