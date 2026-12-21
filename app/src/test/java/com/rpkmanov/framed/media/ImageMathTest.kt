@@ -62,8 +62,8 @@ class ImageMathTest {
         val faded = ImageMath.buildColorMatrix(PhotoAdjustments(fade = 0.8f))
         assertTrue(faded[4] > 0f)
         assertTrue(faded[0] < base[0])
-        assertTrue(faded[5] < base[5])
-        assertTrue(faded[10] < base[10])
+        assertTrue(faded[6] < base[6])
+        assertTrue(faded[12] < base[12])
     }
 
     @Test
