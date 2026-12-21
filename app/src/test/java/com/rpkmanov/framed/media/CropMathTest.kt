@@ -15,7 +15,7 @@ class CropMathTest {
     @Test
     fun landscapeCentersSquareCropHorizontally() {
         val crop = CropMath.centerCrop(1600, 900, 1f)
-        assertEquals(450, crop.left)
+        assertEquals(350, crop.left)
         assertEquals(0, crop.top)
         assertEquals(900, crop.width)
         assertEquals(900, crop.height)

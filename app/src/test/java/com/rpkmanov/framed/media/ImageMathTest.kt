@@ -59,7 +59,7 @@ class ImageMathTest {
     @Test
     fun fadeLiftsBlackPointAndSoftensContrast() {
         val base = ImageMath.buildColorMatrix(PhotoAdjustments.DEFAULT)
-        val faded = ImageMath.buildColorMatrix(PhotoAdjustments(fade = 0.8f, contrast = 0.4f))
+        val faded = ImageMath.buildColorMatrix(PhotoAdjustments(fade = 0.8f))
         assertTrue(faded[4] > 0f)
         assertTrue(faded[0] < base[0])
         assertTrue(faded[5] < base[5])
