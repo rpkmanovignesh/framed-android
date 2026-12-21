@@ -10,8 +10,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -33,12 +36,9 @@ fun FileThumbnail(
     contentDescription: String? = null,
     placeholderIcon: ImageVector = Icons.Rounded.PhotoLibrary,
 ) {
-    val bitmap by produceState<ImageBitmap?>(
-        initialValue = null,
-        key1 = file?.absolutePath,
-        key2 = loadKey,
-    ) {
-        value = withContext(Dispatchers.IO) {
+    var bitmap by remember(file?.absolutePath, loadKey) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(file?.absolutePath, loadKey) {
+        bitmap = withContext(Dispatchers.IO) {
             val target = file
             if (target != null && target.exists()) {
                 try {
