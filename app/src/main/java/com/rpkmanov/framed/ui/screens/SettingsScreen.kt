@@ -107,7 +107,7 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp),
         ) {
-            SettingsSection(title = "Composition coach")
+            SettingsSection(title = "Frame assist")
             Surface(
                 color = Surface,
                 shape = RoundedCornerShape(20.dp),
@@ -116,13 +116,13 @@ fun SettingsScreen(
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
-                        text = "Coaching intensity",
+                        text = "Assist intensity",
                         style = MaterialTheme.typography.titleSmall,
                         color = Paper,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "How much guidance appears from the live viewfinder.",
+                        text = "Always shows live tracking, suggestions and guidance. Minimal keeps the frame, score and key instruction. Off hides frame assist.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Muted,
                     )
@@ -397,7 +397,7 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(14.dp))
                     Text(
-                        text = "A camera coach, pose guide and film darkroom for people who want to make stronger photographs.",
+                        text = "A frame assist camera, pose guide and film darkroom for people who want to make stronger photographs.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = Paper.copy(alpha = 0.9f),
                     )

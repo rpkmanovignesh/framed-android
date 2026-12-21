@@ -120,6 +120,30 @@ object ImageRenderer {
 
     fun centerCrop(source: Bitmap, ratio: Float): Bitmap {
         val crop = CropMath.centerCrop(source.width, source.height, ratio)
+        return cropBitmap(source, crop)
+    }
+
+    /**
+     * Crops to a normalized rectangle expressed in the same orientation as the
+     * viewfinder. Used to make a marked assist frame capture the exact region
+     * visible inside it.
+     */
+    fun cropToNormRect(
+        source: Bitmap,
+        frame: com.rpkmanov.framed.assist.NormRect,
+    ): Bitmap {
+        val crop = CropMath.normalizedCrop(
+            sourceWidth = source.width,
+            sourceHeight = source.height,
+            left = frame.left,
+            top = frame.top,
+            right = frame.right,
+            bottom = frame.bottom,
+        )
+        return cropBitmap(source, crop)
+    }
+
+    private fun cropBitmap(source: Bitmap, crop: CropWindow): Bitmap {
         if (crop.left == 0 && crop.top == 0 && crop.width == source.width && crop.height == source.height) {
             return source
         }
@@ -130,7 +154,9 @@ object ImageRenderer {
 
     fun flipHorizontal(source: Bitmap): Bitmap {
         val matrix = Matrix().apply { postScale(-1f, 1f) }
-        return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        val flipped = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        if (flipped !== source) source.recycle()
+        return flipped
     }
 
     /**

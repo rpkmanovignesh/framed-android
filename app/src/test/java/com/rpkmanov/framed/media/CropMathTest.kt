@@ -55,4 +55,34 @@ class CropMathTest {
         val empty = CropMath.centerCrop(-10, 20, 1f)
         assertEquals(CropWindow(0, 0, 0, 20), empty)
     }
+
+    @Test
+    fun normalizedCropMapsPreviewFrameToPixels() {
+        val crop = CropMath.normalizedCrop(
+            sourceWidth = 400,
+            sourceHeight = 800,
+            left = 0.25f,
+            top = 0.25f,
+            right = 0.75f,
+            bottom = 0.75f,
+        )
+        assertEquals(CropWindow(100, 200, 200, 400), crop)
+    }
+
+    @Test
+    fun normalizedCropClampsOutOfBoundsAndFixesOrder() {
+        val clamped = CropMath.normalizedCrop(200, 100, -1f, -0.5f, 2f, 1.5f)
+        assertEquals(CropWindow(0, 0, 200, 100), clamped)
+        val reversed = CropMath.normalizedCrop(200, 100, 0.8f, 0.6f, 0.2f, 0.1f)
+        assertEquals(CropWindow(40, 10, 120, 50), reversed)
+        val tiny = CropMath.normalizedCrop(400, 400, 0.5f, 0.5f, 0.50001f, 0.50001f)
+        assertTrue(tiny.width >= 1 && tiny.height >= 1)
+        assertTrue(tiny.left + tiny.width <= 400 && tiny.top + tiny.height <= 400)
+    }
+
+    @Test
+    fun normalizedCropHandlesEmptySourceSafely() {
+        val crop = CropMath.normalizedCrop(0, 0, 0f, 0f, 1f, 1f)
+        assertEquals(CropWindow(0, 0, 0, 0), crop)
+    }
 }

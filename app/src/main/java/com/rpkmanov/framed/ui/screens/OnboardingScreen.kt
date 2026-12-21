@@ -64,9 +64,9 @@ private data class OnboardPage(
 
 private val pages = listOf(
     OnboardPage(
-        eyebrow = "01 · Composition coach",
+        eyebrow = "01 · Frame assist",
         title = "Find the\nframe.",
-        body = "Scan any scene and Framed reads the light, balance and subject. It tells you where to move, how to tilt, and glows when the composition lines up.",
+        body = "Scan for a suggested frame, draw your own or adjust it. Live tracking guides your move, zoom and level, flags exposure, and glows when the shot locks in.",
         art = OnboardArt.COACH,
     ),
     OnboardPage(

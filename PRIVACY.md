@@ -5,7 +5,7 @@ Framed is built to work entirely on your device.
 - **No data is collected.** The app has no analytics, crash reporting, advertising or telemetry libraries.
 - **No account is required.** There is no sign-in, cloud sync or social feature.
 - **No network access is requested.** The manifest does not ask for the `INTERNET` permission, so photos and settings never leave your phone through the app.
-- **Camera use stays on-device.** The viewfinder is processed locally to show composition guidance, crop, flip and take a photo. Frames used for live guidance are analyzed in memory and are not stored or uploaded.
+- **Camera use stays on-device.** The viewfinder is processed locally in memory to track the subject, suggest framing and guide movement, zoom, level and exposure. Photos taken through a marked assist frame are cropped to that frame when saved; analysis frames are not stored or uploaded.
 - **Photos and edits stay in app-private storage.** Captured and imported photos, thumbnails and edit metadata are stored inside the app's private files directory. Uninstalling the app removes them, unless Android device backup is enabled for the app.
 - **Photos export only when you ask.** Tapping Export renders the edited image and writes a JPEG to your device's Photos collection under `Pictures/Framed` using Android's MediaStore.
 - **Preferences stay local.** Settings, onboarding state and practiced-lesson progress are stored locally in Android DataStore.

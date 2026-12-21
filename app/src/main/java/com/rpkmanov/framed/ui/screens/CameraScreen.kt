@@ -30,6 +30,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -64,6 +66,7 @@ import androidx.compose.material.icons.rounded.GridOff
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -87,6 +90,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
@@ -99,7 +103,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -112,9 +115,15 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.rpkmanov.framed.assist.AssistFrameSource
+import com.rpkmanov.framed.assist.AssistSuggestion
+import com.rpkmanov.framed.assist.GuideState
+import com.rpkmanov.framed.assist.NormPoint
+import com.rpkmanov.framed.assist.NormRect
+import com.rpkmanov.framed.assist.SuggestionAction
 import com.rpkmanov.framed.camera.CameraController
-import com.rpkmanov.framed.camera.FrameReading
 import com.rpkmanov.framed.data.AspectOption
 import com.rpkmanov.framed.data.CoachingMode
 import com.rpkmanov.framed.data.FlashMode
@@ -123,6 +132,8 @@ import com.rpkmanov.framed.data.LessonDiagram
 import com.rpkmanov.framed.data.PhotoMetadata
 import com.rpkmanov.framed.data.Pose
 import com.rpkmanov.framed.ui.AppViewModel
+import com.rpkmanov.framed.ui.AssistHandle
+import com.rpkmanov.framed.ui.CameraUiState
 import com.rpkmanov.framed.ui.CameraViewModel
 import com.rpkmanov.framed.ui.art.LessonArt
 import com.rpkmanov.framed.ui.art.PoseArt
@@ -225,10 +236,8 @@ fun CameraScreen(
         }
     }
 
-    LaunchedEffect(cameraState.scanning) {
-        if (cameraState.scanning) {
-            delay(950)
-            cameraVm.finishScan()
+    LaunchedEffect(cameraState.assistLocked) {
+        if (cameraState.assistLocked && settings.coaching != CoachingMode.OFF) {
             strongHaptic()
         }
     }
@@ -243,6 +252,7 @@ fun CameraScreen(
                 lifecycleOwner = lifecycleOwner,
                 previewView = view,
                 onReading = { cameraVm.onReading(it) },
+                onAutoFrame = { cameraVm.onAutoFrame(it) },
                 onExposureRange = { cameraVm.updateExposureRange(it) },
                 onBound = { boundCount++ },
                 onError = { cameraVm.reportError(it) },
@@ -260,13 +270,21 @@ fun CameraScreen(
     LaunchedEffect(controller, boundCount, cameraState.frontCamera) {
         controller?.setLensFacing(cameraState.frontCamera)
     }
+    LaunchedEffect(controller, cameraState.aspect) {
+        controller?.setViewAspect(cameraState.aspect.ratio)
+    }
     LaunchedEffect(controller, boundCount, cameraState.flash, cameraState.zoomMultiplier, cameraState.exposure) {
         controller?.applySettings(cameraState.flash, cameraState.zoomMultiplier, cameraState.exposure)
+    }
+    LaunchedEffect(settings.coaching) {
+        if (settings.coaching == CoachingMode.OFF) {
+            cameraVm.cancelAssist()
+        }
     }
     DisposableEffect(Unit) {
         onDispose {
             cameraVm.setCountdown(null)
-            cameraVm.finishScan()
+            cameraVm.cancelAssist()
         }
     }
 
@@ -282,14 +300,27 @@ fun CameraScreen(
     }
 
     val busy = shutterBusy || cameraState.capturing || cameraState.countdown != null
-    val aligned = cameraState.smartFrame &&
-        settings.coaching != CoachingMode.OFF &&
-        cameraState.reading?.isAligned == true
+    val coachEnabled = settings.coaching != CoachingMode.OFF
+    val assistBusy = cameraState.assistScanning ||
+        cameraState.assistDrawing ||
+        cameraState.assistAdjustMode ||
+        cameraState.assistAdjusting
+    val aligned = coachEnabled &&
+        cameraState.assistLocked &&
+        cameraState.assistSource != AssistFrameSource.NONE &&
+        !assistBusy
 
     val performCapture: () -> Unit = {
         val current = cameraVm.state.value
         val tempFile = File(context.cacheDir, "capture_${System.currentTimeMillis()}.jpg")
         scope.launch {
+            if (current.assistScanning || current.assistDrawing || current.assistAdjusting) {
+                tempFile.delete()
+                shutterBusy = false
+                cameraVm.setCountdown(null)
+                cameraVm.reportError("Finish working on the frame, then shoot.")
+                return@launch
+            }
             val ok = controller?.takePicture(tempFile) ?: false
             if (!ok) {
                 tempFile.delete()
@@ -306,10 +337,17 @@ fun CameraScreen(
                     capturedAt = System.currentTimeMillis(),
                     source = "camera",
                 )
+                val captureFrame = current.assistFrame.takeIf {
+                    current.assistSource != AssistFrameSource.NONE &&
+                        !current.assistDrawing &&
+                        !current.assistScanning &&
+                        !current.assistAdjusting
+                }
                 cameraVm.saveCapture(
                     tempFile = tempFile,
                     frontCamera = current.frontCamera,
                     aspect = current.aspect,
+                    assistFrame = captureFrame,
                     metadata = metadata,
                     lookId = appVm.settings.value.defaultLookId,
                 ) { result ->
@@ -342,6 +380,9 @@ fun CameraScreen(
     }
 
     val roll by rememberDeviceRoll()
+    LaunchedEffect(roll) {
+        cameraVm.updateRoll(roll)
+    }
 
     Box(
         modifier = Modifier
@@ -450,16 +491,16 @@ fun CameraScreen(
                             )
                         }
 
-                        val reading = cameraState.reading
-                        if (cameraState.smartFrame && settings.coaching != CoachingMode.OFF && reading != null) {
-                            CoachOverlay(
-                                reading = reading,
-                                aligned = reading.isAligned,
+                        if (settings.coaching != CoachingMode.OFF) {
+                            AssistOverlay(
+                                state = cameraState,
+                                guide = cameraState.assistGuide,
+                                showSubject = settings.coaching == CoachingMode.FULL,
                                 modifier = Modifier.matchParentSize(),
                             )
                         }
 
-                        if (cameraState.scanning) {
+                        if (cameraState.assistScanning) {
                             ScanOverlay(modifier = Modifier.matchParentSize())
                         }
 
@@ -481,17 +522,76 @@ fun CameraScreen(
                             }
                         }
 
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .pointerInput(controller) {
-                                    detectTapGestures { offset ->
-                                        controller?.focus(offset.x, offset.y)
-                                        focusPoint = offset
-                                        tapHaptic()
-                                    }
-                                },
-                        )
+                        if (cameraState.assistDrawing || cameraState.assistAdjustMode) {
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .pointerInput(controller, cameraState.assistDrawing, cameraState.assistAdjustMode) {
+                                        val layerW = size.width.toFloat().coerceAtLeast(1f)
+                                        val layerH = size.height.toFloat().coerceAtLeast(1f)
+                                        val handleRadius = 28.dp.toPx()
+                                        fun eventPoint(x: Float, y: Float) = NormPoint(
+                                            x = (x / layerW).coerceIn(0f, 1f),
+                                            y = (y / layerH).coerceIn(0f, 1f),
+                                        )
+                                        detectDragGestures(
+                                            onDragStart = { offset ->
+                                                val point = eventPoint(offset.x, offset.y)
+                                                if (cameraVm.state.value.assistDrawing) {
+                                                    cameraVm.beginDrawGesture(point)
+                                                } else {
+                                                    val frame = cameraVm.state.value.assistFrame
+                                                    if (frame != null) {
+                                                        val handle = resolveAdjustHandle(
+                                                            point = point,
+                                                            frame = frame,
+                                                            widthPx = layerW,
+                                                            heightPx = layerH,
+                                                            radiusPx = handleRadius,
+                                                        )
+                                                        cameraVm.beginAdjustGesture(handle, point)
+                                                    }
+                                                }
+                                            },
+                                            onDrag = { change, _ ->
+                                                val point = eventPoint(change.position.x, change.position.y)
+                                                if (cameraVm.state.value.assistDrawing) {
+                                                    cameraVm.updateDrawGesture(point)
+                                                } else {
+                                                    cameraVm.updateAdjustGesture(point)
+                                                }
+                                                change.consume()
+                                            },
+                                            onDragEnd = {
+                                                if (cameraVm.state.value.assistDrawing) {
+                                                    cameraVm.finishDrawGesture()
+                                                } else {
+                                                    cameraVm.finishAdjustGesture()
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                if (cameraVm.state.value.assistDrawing) {
+                                                    cameraVm.finishDrawGesture()
+                                                } else {
+                                                    cameraVm.finishAdjustGesture()
+                                                }
+                                            },
+                                        )
+                                    },
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .pointerInput(controller) {
+                                        detectTapGestures { offset ->
+                                            controller?.focus(offset.x, offset.y)
+                                            focusPoint = offset
+                                            tapHaptic()
+                                        }
+                                    },
+                            )
+                        }
 
                         Column(
                             modifier = Modifier
@@ -562,25 +662,74 @@ fun CameraScreen(
                             }
                         }
 
-                        if (settings.coaching != CoachingMode.OFF && cameraState.smartFrame && !cameraState.scanning) {
-                            val cardReading = cameraState.reading
-                            if (cardReading != null) {
-                                ReadingCard(
-                                    reading = cardReading,
-                                    showExposure = settings.coaching == CoachingMode.FULL,
-                                    onClose = {
+                        if (coachEnabled && !cameraState.assistScanning) {
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                AssistToolbar(
+                                    drawing = cameraState.assistDrawing,
+                                    adjusting = cameraState.assistAdjustMode,
+                                    hasFrame = cameraState.assistFrame != null,
+                                    hasAssist = cameraState.assistSource != AssistFrameSource.NONE ||
+                                        cameraState.assistDrawing,
+                                    onDraw = {
                                         tapHaptic()
-                                        cameraVm.setSmartFrame(false)
+                                        cameraVm.startDrawMode()
                                     },
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .fillMaxWidth()
-                                        .padding(12.dp),
+                                    onCancelDraw = {
+                                        tapHaptic()
+                                        cameraVm.cancelDrawMode()
+                                    },
+                                    onAdjust = {
+                                        tapHaptic()
+                                        cameraVm.toggleAdjustMode()
+                                    },
+                                    onClear = {
+                                        tapHaptic()
+                                        cameraVm.cancelAssist()
+                                    },
                                 )
+                                val message = cameraState.assistMessage
+                                if (message != null) {
+                                    AssistMessagePill(text = message)
+                                }
+                                val guide = cameraState.assistGuide
+                                if (
+                                    guide != null &&
+                                    cameraState.assistSource != AssistFrameSource.NONE &&
+                                    !cameraState.assistDrawing &&
+                                    !cameraState.assistAdjustMode &&
+                                    !cameraState.assistAdjusting
+                                ) {
+                                    AssistCard(
+                                        guide = guide,
+                                        source = cameraState.assistSource,
+                                        locked = cameraState.assistLocked,
+                                        minimal = settings.coaching == CoachingMode.MINIMAL,
+                                        onApplyZoom = { value ->
+                                            tapHaptic()
+                                            cameraVm.setZoom(value)
+                                        },
+                                        onApplyExposure = { value ->
+                                            tapHaptic()
+                                            cameraVm.setExposure(value)
+                                        },
+                                        onDismiss = {
+                                            tapHaptic()
+                                            cameraVm.cancelAssist()
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                             }
                         }
 
-                        if (cameraState.scanning) {
+                        if (cameraState.assistScanning) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
@@ -597,7 +746,7 @@ fun CameraScreen(
                                     )
                                     Spacer(Modifier.width(9.dp))
                                     Text(
-                                        text = "Reading light and balance…",
+                                        text = "Reading light, subject and frame…",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = Paper,
                                     )
@@ -646,13 +795,14 @@ fun CameraScreen(
                     settings = settings,
                     aligned = aligned,
                     busy = busy,
-                    canShoot = controller != null && hasPermission,
+                    canShoot = controller != null && hasPermission && !assistBusy,
                     lastThumbnailFile = library.firstOrNull()?.let { appVm.thumbFile(it.id) },
                     lastThumbnailKey = library.firstOrNull()?.updatedAt,
                     onScan = {
-                        if (!cameraState.scanning && settings.coaching != CoachingMode.OFF) {
+                        if (!cameraState.assistScanning && settings.coaching != CoachingMode.OFF) {
                             tapHaptic()
                             cameraVm.beginScan()
+                            controller?.requestAutoScan()
                         }
                     },
                     onZoom = { multiplier ->
@@ -705,7 +855,7 @@ private fun CameraHeader(
                 color = Paper,
             )
             Text(
-                text = "CAMERA COACH",
+                text = "FRAME ASSIST",
                 style = MaterialTheme.typography.labelSmall,
                 color = Amber,
             )
@@ -771,7 +921,7 @@ private fun CameraPermissionView(
             }
         }
         Spacer(Modifier.height(22.dp))
-        SectionLabel("Camera + composition coach", color = Amber)
+        SectionLabel("Camera + frame assist", color = Amber)
         Spacer(Modifier.height(8.dp))
         Text(
             text = "Bring the scene\ninto focus.",
@@ -781,7 +931,7 @@ private fun CameraPermissionView(
         )
         Spacer(Modifier.height(10.dp))
         Text(
-            text = "Framed uses the camera to show a live viewfinder, read the light and guide your framing. Everything stays on this device.",
+            text = "Framed uses the camera to show a live viewfinder, track your subject and guide framing, movement, zoom and exposure. Scan automatically, draw your own frame, or adjust it before you shoot. Everything stays on this device.",
             style = MaterialTheme.typography.bodyMedium,
             color = Muted,
             textAlign = TextAlign.Center,
@@ -828,7 +978,7 @@ private fun CameraPermissionView(
 
 @Composable
 private fun CameraControls(
-    state: com.rpkmanov.framed.ui.CameraUiState,
+    state: CameraUiState,
     settings: com.rpkmanov.framed.data.AppSettings,
     aligned: Boolean,
     busy: Boolean,
@@ -849,6 +999,16 @@ private fun CameraControls(
         targetValue = if (pressed) 0.92f else 1f,
         label = "shutterScale",
     )
+    val glowTransition = rememberInfiniteTransition(label = "shutterGlow")
+    val glow by glowTransition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 0.6f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 780, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "shutterGlowAlpha",
+    )
 
     Column(
         modifier = Modifier
@@ -861,16 +1021,18 @@ private fun CameraControls(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val coachEnabled = settings.coaching != CoachingMode.OFF
+            val hasAssist = state.assistSource != AssistFrameSource.NONE
+            val scanHighlighted = state.assistScanning || hasAssist
             Surface(
                 onClick = onScan,
-                enabled = coachEnabled && !state.scanning,
+                enabled = coachEnabled && !state.assistScanning,
                 shape = CircleShape,
                 color = when {
                     !coachEnabled -> SurfaceHigh
-                    state.smartFrame -> Amber
+                    scanHighlighted -> Amber
                     else -> SurfaceHigh
                 },
-                border = if (state.smartFrame && coachEnabled) null else BorderStroke(1.dp, Line),
+                border = if (scanHighlighted && coachEnabled) null else BorderStroke(1.dp, Line),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
@@ -881,7 +1043,7 @@ private fun CameraControls(
                         contentDescription = null,
                         tint = when {
                             !coachEnabled -> Muted
-                            state.smartFrame -> Ink
+                            scanHighlighted -> Ink
                             else -> Amber
                         },
                         modifier = Modifier.size(15.dp),
@@ -889,15 +1051,15 @@ private fun CameraControls(
                     Spacer(Modifier.width(7.dp))
                     Text(
                         text = when {
-                            !coachEnabled -> "Coach off"
-                            state.scanning -> "Scanning…"
-                            state.smartFrame -> "Rescan scene"
+                            !coachEnabled -> "Assist off"
+                            state.assistScanning -> "Scanning…"
+                            hasAssist -> "Rescan scene"
                             else -> "Scan scene"
                         },
                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp),
                         color = when {
                             !coachEnabled -> Muted
-                            state.smartFrame -> Ink
+                            scanHighlighted -> Ink
                             else -> Paper
                         },
                     )
@@ -1008,12 +1170,25 @@ private fun CameraControls(
                     .semantics { contentDescription = "Capture photo" },
                 contentAlignment = Alignment.Center,
             ) {
+                val lit = aligned && canShoot && !busy
+                if (lit) {
+                    Box(
+                        modifier = Modifier
+                            .size(84.dp)
+                            .clip(CircleShape)
+                            .background(Teal.copy(alpha = glow * 0.45f)),
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .size(80.dp)
                         .border(
                             width = 3.dp,
-                            color = Paper.copy(alpha = if (!busy && canShoot) 0.92f else 0.35f),
+                            color = when {
+                                lit -> Teal.copy(alpha = 0.72f + glow * 0.28f)
+                                !busy && canShoot -> Paper.copy(alpha = 0.92f)
+                                else -> Paper.copy(alpha = 0.35f)
+                            },
                             shape = CircleShape,
                         ),
                 )
@@ -1024,7 +1199,7 @@ private fun CameraControls(
                         .background(
                             when {
                                 !canShoot || busy -> Paper.copy(alpha = 0.32f)
-                                aligned -> Teal
+                                lit -> Teal
                                 else -> Paper
                             },
                         ),
@@ -1113,65 +1288,354 @@ private fun PoseChip(
 }
 
 @Composable
-private fun ReadingCard(
-    reading: FrameReading,
-    showExposure: Boolean,
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier,
+private fun AssistToolbar(
+    drawing: Boolean,
+    adjusting: Boolean,
+    hasFrame: Boolean,
+    hasAssist: Boolean,
+    onDraw: () -> Unit,
+    onCancelDraw: () -> Unit,
+    onAdjust: () -> Unit,
+    onClear: () -> Unit,
 ) {
-    val accent = if (reading.isAligned) Teal else Amber
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(Ink.copy(alpha = 0.64f))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (drawing) {
+            CameraPill(
+                icon = Icons.Rounded.Close,
+                text = "CANCEL",
+                active = false,
+                onClick = onCancelDraw,
+            )
+        } else {
+            CameraPill(
+                icon = Icons.Rounded.AspectRatio,
+                text = if (hasAssist) "REDRAW" else "DRAW FRAME",
+                active = false,
+                onClick = onDraw,
+            )
+        }
+        if (hasFrame && !drawing) {
+            CameraPill(
+                icon = Icons.Rounded.Tune,
+                text = if (adjusting) "DONE" else "ADJUST",
+                active = adjusting,
+                onClick = onAdjust,
+            )
+        }
+        if (hasAssist) {
+            CameraPill(
+                icon = Icons.Rounded.Close,
+                text = "CLEAR",
+                active = false,
+                onClick = onClear,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AssistMessagePill(text: String) {
     Surface(
         color = Ink.copy(alpha = 0.84f),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, if (reading.isAligned) Teal.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.12f)),
-        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
     ) {
         Row(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .border(2.dp, accent, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = reading.score.toString(),
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = Paper,
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = reading.guidance,
-                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
-                    color = Paper,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (showExposure && reading.exposureHint.isNotBlank()) {
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(Amber),
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+                color = Paper,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AssistCard(
+    guide: GuideState,
+    source: AssistFrameSource,
+    locked: Boolean,
+    minimal: Boolean,
+    onApplyZoom: (Float) -> Unit,
+    onApplyExposure: (Float) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val aligned = guide.aligned && !guide.subjectLost
+    val accent = if (locked || aligned) Teal else Amber
+    Surface(
+        color = Ink.copy(alpha = 0.88f),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(
+            width = 1.dp,
+            color = accent.copy(alpha = if (aligned) 0.72f else 0.34f),
+        ),
+        modifier = modifier,
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .border(2.dp, accent, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (guide.subjectLost) "–" else guide.score.toString(),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = Paper,
+                    )
+                }
+                Spacer(Modifier.width(11.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = source.label.uppercase(Locale.US),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accent,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = when {
+                                guide.subjectLost -> "· SEARCHING"
+                                locked || aligned -> "· LOCKED"
+                                else -> "· LIVE TRACKING"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Muted,
+                        )
+                    }
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = reading.exposureHint,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Amber,
-                        maxLines = 1,
+                        text = guide.guidance,
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
+                        color = Paper,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (!minimal) {
+                    Spacer(Modifier.width(8.dp))
+                    IconRoundButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = "Clear assist frame",
+                        onClick = onDismiss,
+                        size = 28.dp,
+                        background = SurfaceHigh,
+                        borderColor = Color.Transparent,
+                        tint = Muted,
+                    )
+                }
             }
-            Spacer(Modifier.width(8.dp))
-            IconRoundButton(
-                icon = Icons.Rounded.Close,
-                contentDescription = "Hide composition coach",
-                onClick = onClose,
-                size = 28.dp,
-                background = SurfaceHigh,
-                borderColor = Color.Transparent,
-                tint = Muted,
+            if (!minimal && guide.suggestions.isNotEmpty()) {
+                Spacer(Modifier.height(9.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    guide.suggestions.forEach { suggestion ->
+                        AssistSuggestionChip(
+                            suggestion = suggestion,
+                            onClick = {
+                                when (suggestion.action) {
+                                    SuggestionAction.APPLY_ZOOM -> suggestion.value?.let(onApplyZoom)
+                                    SuggestionAction.APPLY_EXPOSURE -> suggestion.value?.let(onApplyExposure)
+                                    SuggestionAction.NONE -> Unit
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssistSuggestionChip(
+    suggestion: AssistSuggestion,
+    onClick: () -> Unit,
+) {
+    val actionable = suggestion.action != SuggestionAction.NONE && suggestion.value != null
+    if (actionable) {
+        Surface(
+            onClick = onClick,
+            shape = CircleShape,
+            color = Amber.copy(alpha = 0.95f),
+        ) {
+            Text(
+                text = "${suggestion.text} · APPLY",
+                style = MaterialTheme.typography.labelSmall,
+                color = Ink,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
             )
+        }
+    } else {
+        Surface(
+            shape = CircleShape,
+            color = Ink.copy(alpha = 0.74f),
+            border = BorderStroke(1.dp, Amber.copy(alpha = 0.36f)),
+        ) {
+            Text(
+                text = suggestion.text,
+                style = MaterialTheme.typography.labelSmall,
+                color = Paper,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AssistOverlay(
+    state: CameraUiState,
+    guide: GuideState?,
+    showSubject: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val frame = state.assistDraft ?: state.assistFrame
+    val aligned = !state.assistDrawing &&
+        !state.assistAdjustMode &&
+        !state.assistAdjusting &&
+        (state.assistLocked || (guide?.aligned == true && !guide.subjectLost))
+    val accent = when {
+        state.assistDrawing -> Paper
+        aligned -> Teal
+        else -> Amber
+    }
+    val transition = rememberInfiniteTransition(label = "assistPulse")
+    val pulse by transition.animateFloat(
+        initialValue = 0.72f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "assistPulseAlpha",
+    )
+    Canvas(modifier = modifier) {
+        if (frame == null || !frame.isUsable() || state.assistScanning) return@Canvas
+        val w = size.width
+        val h = size.height
+        val l = frame.left.coerceIn(0f, 1f) * w
+        val t = frame.top.coerceIn(0f, 1f) * h
+        val r = frame.right.coerceIn(0f, 1f) * w
+        val b = frame.bottom.coerceIn(0f, 1f) * h
+        if (r - l < 2f || b - t < 2f) return@Canvas
+
+        val dim = Ink.copy(alpha = 0.34f)
+        drawRect(dim, Offset(0f, 0f), Size(w, t))
+        drawRect(dim, Offset(0f, b), Size(w, (h - b).coerceAtLeast(0f)))
+        drawRect(dim, Offset(0f, t), Size(l, (b - t).coerceAtLeast(0f)))
+        drawRect(dim, Offset(r, t), Size((w - r).coerceAtLeast(0f), (b - t).coerceAtLeast(0f)))
+
+        val subject = state.assistSubject
+        if (
+            showSubject &&
+            !state.assistDrawing &&
+            !state.assistAdjustMode &&
+            !state.assistAdjusting &&
+            subject != null &&
+            guide?.subjectLost != true &&
+            subject.isUsable()
+        ) {
+            val sl = subject.left.coerceIn(0f, 1f) * w
+            val st = subject.top.coerceIn(0f, 1f) * h
+            val sr = subject.right.coerceIn(0f, 1f) * w
+            val sb = subject.bottom.coerceIn(0f, 1f) * h
+            if (sr - sl > 2f && sb - st > 2f) {
+                val subjectAlpha = (0.42f + state.assistSubjectConfidence * 0.48f).coerceIn(0.42f, 0.9f)
+                drawRect(
+                    color = Paper.copy(alpha = subjectAlpha),
+                    topLeft = Offset(sl, st),
+                    size = Size(sr - sl, sb - st),
+                    style = Stroke(
+                        width = 1.4.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 6f), 0f),
+                    ),
+                )
+                val center = Offset(subject.centerX * w, subject.centerY * h)
+                drawCircle(Paper.copy(alpha = 0.9f), radius = 3.6.dp.toPx(), center = center)
+                drawCircle(Ink, radius = 1.6.dp.toPx(), center = center)
+            }
+        }
+
+        val frameSize = Size(r - l, b - t)
+        val borderAlpha = when {
+            state.assistDrawing -> 0.95f
+            aligned -> 0.76f + 0.24f * pulse
+            else -> 0.92f
+        }
+        drawRect(
+            color = accent.copy(alpha = borderAlpha),
+            topLeft = Offset(l, t),
+            size = frameSize,
+            style = Stroke(width = 2.2.dp.toPx()),
+        )
+        val arm = minOf(22.dp.toPx(), (r - l) * 0.24f, (b - t) * 0.24f)
+        val cornerStroke = 3.4.dp.toPx()
+        val cornerColor = accent.copy(alpha = borderAlpha)
+        drawLine(cornerColor, Offset(l, t + arm), Offset(l, t), cornerStroke, StrokeCap.Round)
+        drawLine(cornerColor, Offset(l, t), Offset(l + arm, t), cornerStroke, StrokeCap.Round)
+        drawLine(cornerColor, Offset(r - arm, t), Offset(r, t), cornerStroke, StrokeCap.Round)
+        drawLine(cornerColor, Offset(r, t), Offset(r, t + arm), cornerStroke, StrokeCap.Round)
+        drawLine(cornerColor, Offset(r, b - arm), Offset(r, b), cornerStroke, StrokeCap.Round)
+        drawLine(cornerColor, Offset(r, b), Offset(r - arm, b), cornerStroke, StrokeCap.Round)
+        drawLine(cornerColor, Offset(l + arm, b), Offset(l, b), cornerStroke, StrokeCap.Round)
+        drawLine(cornerColor, Offset(l, b), Offset(l, b - arm), cornerStroke, StrokeCap.Round)
+
+        if (state.assistAdjustMode && !state.assistDrawing) {
+            val handleRadius = 6.dp.toPx()
+            listOf(
+                Offset(l, t),
+                Offset(r, t),
+                Offset(l, b),
+                Offset(r, b),
+            ).forEach { corner ->
+                drawCircle(Paper, handleRadius, corner)
+                drawCircle(Ink, handleRadius * 0.42f, corner)
+            }
+            val cx = (l + r) / 2f
+            val cy = (t + b) / 2f
+            val moveCenter = Offset(cx, cy)
+            drawCircle(Ink.copy(alpha = 0.64f), 15.dp.toPx(), moveCenter)
+            val d = 5.5.dp.toPx()
+            val arrow = 3.dp.toPx()
+            val lineWidth = 1.6.dp.toPx()
+            drawLine(Paper, Offset(cx - d, cy), Offset(cx + d, cy), lineWidth, StrokeCap.Round)
+            drawLine(Paper, Offset(cx, cy - d), Offset(cx, cy + d), lineWidth, StrokeCap.Round)
+            drawLine(Paper, Offset(cx - d, cy), Offset(cx - d + arrow, cy - arrow), lineWidth, StrokeCap.Round)
+            drawLine(Paper, Offset(cx - d, cy), Offset(cx - d + arrow, cy + arrow), lineWidth, StrokeCap.Round)
+            drawLine(Paper, Offset(cx + d, cy), Offset(cx + d - arrow, cy - arrow), lineWidth, StrokeCap.Round)
+            drawLine(Paper, Offset(cx + d, cy), Offset(cx + d - arrow, cy + arrow), lineWidth, StrokeCap.Round)
+            drawLine(Paper, Offset(cx, cy - d), Offset(cx - arrow, cy - d + arrow), lineWidth, StrokeCap.Round)
+            drawLine(Paper, Offset(cx, cy - d), Offset(cx + arrow, cy - d + arrow), lineWidth, StrokeCap.Round)
+            drawLine(Paper, Offset(cx, cy + d), Offset(cx - arrow, cy + d - arrow), lineWidth, StrokeCap.Round)
+            drawLine(Paper, Offset(cx, cy + d), Offset(cx + arrow, cy + d - arrow), lineWidth, StrokeCap.Round)
         }
     }
 }
@@ -1233,75 +1697,6 @@ private fun ViewGridOverlay(style: GridStyle, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun CoachOverlay(
-    reading: FrameReading,
-    aligned: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val transition = rememberInfiniteTransition(label = "coachPulse")
-    val pulse by transition.animateFloat(
-        initialValue = 0.72f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulse",
-    )
-    Canvas(modifier = modifier) {
-        val accent = if (aligned) Teal else Amber
-        val target = Offset(size.width * reading.targetX, size.height * reading.targetY)
-        val subject = Offset(size.width * reading.subjectX, size.height * reading.subjectY)
-
-        val inset = 14.dp.toPx()
-        val arm = 26.dp.toPx()
-        val sw = 2.4.dp.toPx()
-        val left = inset
-        val top = inset
-        val right = size.width - inset
-        val bottom = size.height - inset
-        fun bracket(x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float) {
-            drawLine(accent.copy(alpha = 0.78f), Offset(x1, y1), Offset(x2, y2), sw, StrokeCap.Round)
-            drawLine(accent.copy(alpha = 0.78f), Offset(x2, y2), Offset(x3, y3), sw, StrokeCap.Round)
-        }
-        bracket(left, top + arm, left, top, left + arm, top)
-        bracket(right - arm, top, right, top, right, top + arm)
-        bracket(right, bottom - arm, right, bottom, right - arm, bottom)
-        bracket(left + arm, bottom, left, bottom, left, bottom - arm)
-
-        val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-        drawLine(
-            color = accent.copy(alpha = 0.55f),
-            start = subject,
-            end = target,
-            strokeWidth = 1.4.dp.toPx(),
-            pathEffect = dash,
-        )
-
-        val targetRadius = 21.dp.toPx()
-        drawCircle(
-            color = accent.copy(alpha = if (aligned) 0.22f * pulse else 0.12f),
-            radius = targetRadius * (if (aligned) 1.35f * pulse else 1.2f),
-            center = target,
-        )
-        drawCircle(
-            color = accent,
-            radius = targetRadius,
-            center = target,
-            style = Stroke(2.dp.toPx()),
-        )
-        val tick = 5.dp.toPx()
-        drawLine(accent, target.copy(x = target.x - targetRadius - tick), target.copy(x = target.x - targetRadius), 1.8.dp.toPx(), StrokeCap.Round)
-        drawLine(accent, target.copy(x = target.x + targetRadius), target.copy(x = target.x + targetRadius + tick), 1.8.dp.toPx(), StrokeCap.Round)
-        drawLine(accent, target.copy(y = target.y - targetRadius - tick), target.copy(y = target.y - targetRadius), 1.8.dp.toPx(), StrokeCap.Round)
-        drawLine(accent, target.copy(y = target.y + targetRadius), target.copy(y = target.y + targetRadius + tick), 1.8.dp.toPx(), StrokeCap.Round)
-
-        drawCircle(Paper, radius = 5.dp.toPx(), center = subject)
-        drawCircle(Ink, radius = 2.dp.toPx(), center = subject)
-    }
-}
-
-@Composable
 private fun ScanOverlay(modifier: Modifier = Modifier) {
     val transition = rememberInfiniteTransition(label = "scanLine")
     val progress by transition.animateFloat(
@@ -1330,6 +1725,31 @@ private fun ScanOverlay(modifier: Modifier = Modifier) {
             topLeft = Offset(0f, y),
             size = androidx.compose.ui.geometry.Size(size.width, 1.8.dp.toPx()),
         )
+    }
+}
+
+private fun resolveAdjustHandle(
+    point: NormPoint,
+    frame: NormRect,
+    widthPx: Float,
+    heightPx: Float,
+    radiusPx: Float,
+): AssistHandle {
+    val px = point.x * widthPx
+    val py = point.y * heightPx
+    val radiusSq = radiusPx * radiusPx
+    fun near(xNorm: Float, yNorm: Float): Boolean {
+        val dx = px - xNorm * widthPx
+        val dy = py - yNorm * heightPx
+        return dx * dx + dy * dy <= radiusSq
+    }
+    return when {
+        near(frame.left, frame.top) -> AssistHandle.TOP_LEFT
+        near(frame.right, frame.top) -> AssistHandle.TOP_RIGHT
+        near(frame.left, frame.bottom) -> AssistHandle.BOTTOM_LEFT
+        near(frame.right, frame.bottom) -> AssistHandle.BOTTOM_RIGHT
+        frame.contains(point.x, point.y) -> AssistHandle.MOVE
+        else -> AssistHandle.NONE
     }
 }
 

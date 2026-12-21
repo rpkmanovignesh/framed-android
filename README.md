@@ -2,7 +2,7 @@
 
 **Become a better photographer.**
 
-Framed is a camera-first photography app for Android. It pairs a full viewfinder with an on-device composition coach, a library of pose guides, and a film-inspired darkroom so you can plan a stronger frame, take it, and finish it without leaving the app.
+Framed is a camera-first photography app for Android. It pairs a full viewfinder with a live frame assist, a library of pose guides, and a film-inspired darkroom so you can plan a stronger frame, take it, and finish it without leaving the app.
 
 Everything runs on your phone: no account, no cloud sync, no ads and no network permission.
 
@@ -12,11 +12,13 @@ Grab the signed APK from the [Releases](../../releases) page. Android 8.0 (API 2
 
 ## What You Can Do
 
-### Camera & composition coach
+### Camera & frame assist
 - Live CameraX preview with front and back camera switching, tap-to-focus and metering, 1× / 2× / 3× zoom, flash modes, 3 or 10 second self-timer, and four crop ratios (3:4, 4:5, 1:1, 9:16).
-- **Composition coach:** a scan reads brightness, contrast and edge energy from the viewfinder, estimates where the visual subject sits, and guides you toward the nearest rule-of-thirds intersection. The shutter ring glows when the composition is aligned.
-- **Smart Frame overlay:** glowing corner brackets, a subject marker and a dashed path to the target point show how far to move or tilt. An exposure hint warns about low light, a bright scene or flat contrast.
+- **Scan / Auto frame:** scans luminance, color and edges on-device, finds the main subject and suggests a balanced frame anchored to a rule-of-thirds or golden-ratio point.
+- **Your frame:** drag the viewfinder to draw your own frame. **Adjust frame:** drag to move it or use the corner handles to resize it before shooting. The marked frame is the exact crop saved to the photo.
+- **Live tracking & guidance:** the subject box follows motion with temporal smoothing while the guidance card shows composition score, move/tilt directions, zoom or move-closer advice, level warnings and actionable exposure suggestions.
 - **Grids & level:** rule-of-thirds or golden-ratio grid, plus a spirit level for straight horizons.
+- **Shutter lock:** the shutter ring glows teal and gives a haptic when the marked frame is lined up and level.
 - **Pose overlay:** choose one of 30 original pose silhouettes and ghost it over the live preview while you direct your subject.
 
 ### Guides
@@ -53,9 +55,15 @@ Grab the signed APK from the [Releases](../../releases) page. Android 8.0 (API 2
 app/src/main/java/com/rpkmanov/framed/
 ├── FramedApplication.kt        Application wiring for repositories and fonts
 ├── MainActivity.kt             Edge-to-edge host and splash screen
+├── assist/
+│   ├── AssistModels.kt         Normalized frames, readings, goals, hints and guide state
+│   ├── SceneAnalyzer.kt        Luma/chroma saliency, subject box and lighting metrics
+│   ├── SceneTracker.kt         Temporal smoothing, tracking and brief lost-subject hold
+│   ├── AutoFrameFinder.kt      Anchored auto-frame candidate scoring
+│   └── AssistGuide.kt          Live movement, zoom, level and exposure guidance
 ├── camera/
-│   ├── CameraController.kt     CameraX binding, capture, zoom, exposure and luma analysis
-│   └── CoachAnalyzer.kt        Composition reading: subject estimate, thirds target, hints
+│   ├── CameraController.kt     CameraX binding, capture, zoom, exposure and YUV analysis
+│   └── PreviewGeometry.kt      Rotation, mirror and aspect mapping for preview samples
 ├── data/
 │   ├── Models.kt               Library, settings, look, lesson and pose models
 │   ├── FilmLooks.kt            Ten film look presets
@@ -111,7 +119,7 @@ When all four are present the release APK is signed with that key. Without them,
 2. Android lint (`lintDebug`)
 3. debug APK build, uploaded as the `framed-debug-apk` artifact along with test and lint reports
 
-Pushing a version tag such as `v1.0.0` also runs the release job. It decodes the keystore from repository secrets, builds the minified signed APK, verifies the signature with `apksigner`, generates `SHA256SUMS.txt`, uploads the release artifact and publishes a GitHub Release with the APK and checksum attached.
+Pushing a version tag such as `v1.1.0` also runs the release job. It decodes the keystore from repository secrets, builds the minified signed APK, verifies the signature with `apksigner`, generates `SHA256SUMS.txt`, uploads the release artifact and publishes a GitHub Release with the APK and checksum attached.
 
 Repository secrets required for a signed release:
 
@@ -125,8 +133,9 @@ Repository secrets required for a signed release:
 The JVM unit suite covers the pure logic behind the app:
 
 - color matrix behavior for neutral, saturated, exposure, temperature, fade and clamping cases
-- composition analysis: invalid input, bright/dark/flat hints, thirds targeting and score threshold
-- centered crop calculations for landscape, portrait and arbitrary aspect ratios
+- frame assist: saliency and subject extraction, chroma cues, temporal tracking, lost-subject hold, auto-frame scoring, guidance, exposure/zoom/level suggestions and coordinate helpers
+- preview geometry: rotation, front-camera mirroring and aspect center-crop mapping
+- centered and normalized crop calculations for landscape, portrait and arbitrary aspect ratios
 - film look catalog integrity and fallback behavior
 - lesson and pose content completeness, unique ids, category coverage and lookups
 - adjustment clamping and model invariants
