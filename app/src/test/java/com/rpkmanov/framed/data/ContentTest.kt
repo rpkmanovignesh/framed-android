@@ -93,7 +93,8 @@ class ContentTest {
         assertEquals("faded", item.lookId)
         assertFalse(item.favorite)
         assertEquals("PAPER", item.frameStyle.name)
-        assertEquals(3f / 4f, AspectOption( "3:4", 3f / 4f).ratio, 0.0001f)
+        assertEquals(3f / 4f, AspectOption.THREE_FOUR.ratio, 0.0001f)
+        assertEquals("3:4", AspectOption.THREE_FOUR.label)
         assertEquals(1200, item.metadata.width)
     }
 }
